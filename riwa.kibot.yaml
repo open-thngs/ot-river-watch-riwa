@@ -14,7 +14,15 @@ preflight:
   run_erc: true
   run_drc: true
   check_zone_fills: true
-  ignore_unconnected: false
+  # These two only say that a footprint differs from the library installed on the
+  # CI machine. Electrical and clearance violations still fail the run.
+  filters:
+    - filter: 'Footprint library not installed in CI'
+      error: 'lib_footprint_issues'
+      regex: '.*'
+    - filter: 'Footprint differs from the KiCad library copy'
+      error: 'lib_footprint_mismatch'
+      regex: '.*'
 
 outputs:
   - name: 'Blender 3D Image'
@@ -35,7 +43,7 @@ outputs:
   - name: 'Gerber Files'
     type: 'gerber'
     dir: 'Generated/gerbers'
-    layers: ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu", "F.Silkscreen", "B.Silkscreen", "F.Mask", "B.Mask", "Edge.Cuts", "F.Paste", "B.Paste"]
+    layers: ["F.Cu", "B.Cu", "F.Silkscreen", "B.Silkscreen", "F.Mask", "B.Mask", "Edge.Cuts", "F.Paste", "B.Paste"]
 
   - name: 'Gerber Drill Files'
     type: 'gerb_drill'
