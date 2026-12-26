@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 Mirko Häberlin
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Viewer
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - viewer/**
+      - .github/workflows/viewer.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: viewer
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npm run demo-csv
+      - uses: actions/upload-artifact@v6
+        with:
+          name: riwa-viewer
+          path: viewer/dist
