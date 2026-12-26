@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 Mirko Häberlin
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+CONFIG_IDF_TARGET="esp32s3"
+
+# Console and flashing over the USB-C connector (GPIO19/20), no UART adapter.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# Smallest module variant. The board test prints the size that is really fitted.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+# The board test prints formatted text and talks to I2C from the main task.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
