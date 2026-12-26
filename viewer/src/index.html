@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<!--
+SPDX-FileCopyrightText: 2026 Mirko Häberlin
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>RiWa Pegelansicht</title>
+<meta name="claude:search" content="Viewer for RiWa water level data. Opens CSV files from measuring stations and shows the water level over time, rises, thresholds, a comparison of several sites, data quality and a map. Starts with artificial sample data. German, for phone and desktop.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>/*CSS*/</style>
+</head>
+<body>
+<header>
+  <div class="wrap top">
+    <h1>RiWa Pegelansicht</h1>
+    <label class="button" for="file">CSV öffnen</label>
+    <input id="file" type="file" accept=".csv,text/csv,text/plain" multiple>
+  </div>
+  <div class="wrap hero">
+    <svg id="gauge" role="img" aria-labelledby="now-label"></svg>
+    <div class="now">
+      <label for="site">Messstelle</label>
+      <select id="site"></select>
+      <p id="now-label"><strong id="now">–</strong> <span id="now-u">cm</span></p>
+      <p id="now-text"></p>
+      <p id="now-time"></p>
+      <p id="now-datum"></p>
+    </div>
+  </div>
+</header>
+<p id="demo" class="wrap note">Künstliche Beispieldaten. Mit „CSV öffnen“ ersetzt du sie durch eigene Messungen. Deine Dateien bleiben auf diesem Gerät.</p>
+<p id="drift" class="wrap note warn" hidden>Dieser Pegel folgt stark der Temperatur, wahrscheinlich durch Sensordrift. Details stehen unter „Qualität“.</p>
+<p id="message" class="wrap note" role="alert" hidden></p>
+
+<nav class="wrap" role="tablist" aria-label="Ansicht">
+  <button role="tab" data-tab="level" id="tab-level" aria-controls="level">Pegel</button>
+  <button role="tab" data-tab="compare" id="tab-compare" aria-controls="compare">Vergleich</button>
+  <button role="tab" data-tab="quality" id="tab-quality" aria-controls="quality">Qualität</button>
+  <button role="tab" data-tab="map" id="tab-map" aria-controls="map">Karte</button>
+</nav>
+
+<div class="wrap period" id="period">
+  <button data-days="1">24 h</button><button data-days="7">7 T</button><button data-days="30">30 T</button><button data-days="365">1 J</button><button data-days="0">Alles</button>
+  <span class="move"><button data-move="-1" aria-label="Zeitraum zurück">‹</button><button data-move="1" aria-label="Zeitraum vor">›</button></span>
+  <output id="range"></output>
+</div>
+
+<main class="wrap">
+<section id="level" role="tabpanel" aria-labelledby="tab-level">
+  <h2 id="level-title">Wasserstand</h2>
+  <div class="chart" id="chart-level"></div>
+  <p class="legend"><span><i class="line s1"></i>geglättet</span><span><i class="area"></i>Unsicherheit 95 %</span><span id="legend-ref"><i class="dot"></i>Referenz</span><span><i class="line raw"></i>Einzelwerte</span><span><i class="line dash"></i>Marke</span></p>
+  <p class="actions" id="exports"><button type="button" id="save-png">Bild speichern (PNG)</button><button type="button" id="save-csv">Auswertung speichern (CSV)</button></p>
+  <p class="hint" id="no-exports" hidden>Bild und Auswertung speichern geht in der heruntergeladenen Datei, nicht in dieser Vorschau.</p>
+  <dl class="tiles" id="tiles"></dl>
+
+  <h2>Anstiege</h2>
+  <div class="scroll"><table id="rises"></table></div>
+
+  <h2>Marken</h2>
+  <ul id="marks"></ul>
+  <form id="mark-form">
+    <label for="mark-name">Name</label><input id="mark-name" maxlength="30" placeholder="Hochwasser" required>
+    <label for="mark-cm">Höhe in cm</label><input id="mark-cm" type="number" step="any" inputmode="decimal" required>
+    <button>Hinzufügen</button>
+  </form>
+
+  <h2>Einstellungen</h2>
+  <div class="settings">
+    <label for="window">Glättung</label>
+    <select id="window"><option value="1">1 Stunde</option><option value="3" selected>3 Stunden</option><option value="6">6 Stunden</option><option value="12">12 Stunden</option></select>
+    <label for="min-rise">Anstieg zählt ab (cm)</label>
+    <input id="min-rise" type="number" min="1" step="any" value="20" inputmode="decimal">
+    <label for="clock">Zeitangaben</label>
+    <select id="clock"><option value="utc">UTC</option><option value="local">Ortszeit</option></select>
+    <label for="zero">Wassertiefe beim niedrigsten Stand (cm)</label>
+    <input id="zero" type="number" step="any" value="0" inputmode="decimal">
+  </div>
+  <label class="check"><input type="checkbox" id="fixed"> Festen Pegelnullpunkt der Messstelle verwenden</label>
+  <p class="hint">Für Auswertungen über längere Zeit ist der feste Nullpunkt die bessere Wahl. Der niedrigste Stand kann sich mit neuen Daten verschieben.</p>
+  <p class="hint">Ohne festen Nullpunkt: Mit 0 zählt der Pegel ab dem niedrigsten gemessenen Stand. Kennst du die Tiefe an diesem Punkt, trag sie ein: Der Nullpunkt bleibt dann fest, auch wenn später ein niedrigerer Stand dazukommt.</p>
+  <button id="zero-reset" type="button" hidden>Nullpunkt wieder automatisch</button>
+
+  <h2>Tageswerte</h2>
+  <div class="scroll"><table id="days"></table></div>
+</section>
+
+<section id="compare" role="tabpanel" aria-labelledby="tab-compare" hidden>
+  <h2>Wasserstand je Messstelle über ihrem niedrigsten Stand</h2>
+  <div id="picks"></div>
+  <div class="chart" id="chart-compare"></div>
+  <h2>Laufzeit einer Welle</h2>
+  <p>Verglichen werden die gleichzeitigen Messungen aller Zeiträume, je Gewässer von oben nach unten.</p>
+  <div class="scroll"><table id="travel"></table></div>
+</section>
+
+<section id="quality" role="tabpanel" aria-labelledby="tab-quality" hidden>
+  <h2>Wie verlässlich sind die Daten im Zeitraum?</h2>
+  <ul id="verdict"></ul>
+  <h3>Vergleich mit Referenzmessungen</h3>
+  <p id="reference-note"></p>
+  <div class="scroll"><table id="reference"></table></div>
+  <h3>Luftdruck in hPa</h3>
+  <div class="chart" id="chart-pressure"></div>
+  <h3>Temperatur in °C</h3>
+  <div class="chart" id="chart-temperature"></div>
+  <h3>Unruhe während der Messung an der Boje in Pa</h3>
+  <div class="chart" id="chart-spread"></div>
+</section>
+
+<section id="map" role="tabpanel" aria-labelledby="tab-map" hidden>
+  <h2>Letzter Stand je Messstelle</h2>
+  <div id="leaflet"></div>
+  <p><button id="tiles-on" type="button">Kartenbild laden</button> <span class="hint" id="tiles-hint">Lädt Bilder von OpenStreetMap. Dabei erfährt der Dienst den angezeigten Ausschnitt.</span></p>
+  <ul id="places"></ul>
+</section>
+</main>
+<section class="wrap" id="method">
+  <h2>Methode und Herkunft</h2>
+  <p>Der Wasserstand <i>W</i> folgt aus dem Druckunterschied zwischen Boje und Station (hydrostatische Grundgleichung, trockene Luft als ideales Gas):</p>
+  <p class="formula"><i>W</i> = <i>H</i> − <i>m</i> − (<i>p</i><sub>B</sub> − <i>p</i><sub>S</sub> − <i>o</i>) · <i>R</i> · <i>T</i> / (<i>p</i><sub>S</sub> · <i>g</i>)</p>
+  <p><i>H</i>: Höhe der Station über Pegelnull, <i>m</i>: Höhe des Bojensensors über dem Wasser, <i>o</i>: Druck-Offset aus der Kalibrierung, <i>T</i>: Mittel beider Temperaturen in K, <i>R</i> = 287,05 J/(kg K), <i>g</i> = 9,80665 m/s².</p>
+  <p id="method-smooth"></p>
+  <h3>Unsicherheit, typischer Beitrag</h3>
+  <div class="scroll"><table id="budget"></table></div>
+  <p>Kombiniert nach GUM mit <i>k</i> = 2, entspricht etwa 95 %. <b>Nicht enthalten:</b> Druckfehler durch Wind und Wellen, die den Mittelwert verschieben. Sie müssen durch Referenzmessungen bestimmt werden.</p>
+  <p>Zum Einordnen: Die WMO nennt für Pegelmessungen 3 mm oder 0,2 % des wirksamen Wasserstands (<a href="https://luk.staff.ugm.ac.id/WMO/1044_Vol_I_en_Fieldwork.pdf">WMO-Nr. 1044, Abschnitt 4.2.3</a>).</p>
+  <h3>Daten</h3>
+  <div class="scroll"><table id="source"></table></div>
+  <ul>
+    <li>Rohwerte werden nie verändert oder gelöscht. Unruhige Messungen werden nur gekennzeichnet.</li>
+    <li>Lücken bleiben Lücken, es wird nichts ergänzt.</li>
+  </ul>
+</section>
+<div id="off" aria-hidden="true"></div>
+<script>/*JS*/</script>
+</body>
+</html>

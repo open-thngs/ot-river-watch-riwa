@@ -1,0 +1,17 @@
+{
+  "name": "riwa-viewer",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Shows and checks RiWa water level data",
+  "scripts": {
+    "build": "node build.mjs",
+    "demo-csv": "node demo-csv.mjs",
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "leaflet": "1.9.4",
+    "uplot": "1.6.32"
+  }
+}
