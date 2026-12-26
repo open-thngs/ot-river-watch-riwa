@@ -23,7 +23,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
     <div class="now">
       <label for="site">Messstelle</label>
       <select id="site"></select>
-      <p id="now-label"><strong id="now">–</strong> <span>cm</span></p>
+      <p id="now-label"><strong id="now">–</strong> <span id="now-u">cm</span></p>
       <p id="now-text"></p>
       <p id="now-time"></p>
       <p id="now-datum"></p>
@@ -49,9 +49,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 <main class="wrap">
 <section id="level" role="tabpanel" aria-labelledby="tab-level">
-  <h2>Wasserstand über dem niedrigsten Stand</h2>
+  <h2 id="level-title">Wasserstand</h2>
   <div class="chart" id="chart-level"></div>
-  <p class="legend"><span><i class="line s1"></i>geglättet</span><span><i class="line raw"></i>Einzelwerte</span><span><i class="line dash"></i>Marke</span></p>
+  <p class="legend"><span><i class="line s1"></i>geglättet</span><span><i class="area"></i>Unsicherheit 95 %</span><span id="legend-ref"><i class="dot"></i>Referenz</span><span><i class="line raw"></i>Einzelwerte</span><span><i class="line dash"></i>Marke</span></p>
+  <p class="actions" id="exports"><button type="button" id="save-png">Bild speichern (PNG)</button><button type="button" id="save-csv">Auswertung speichern (CSV)</button></p>
+  <p class="hint" id="no-exports" hidden>Bild und Auswertung speichern geht in der heruntergeladenen Datei, nicht in dieser Vorschau.</p>
   <dl class="tiles" id="tiles"></dl>
 
   <h2>Anstiege</h2>
@@ -71,10 +73,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
     <select id="window"><option value="1">1 Stunde</option><option value="3" selected>3 Stunden</option><option value="6">6 Stunden</option><option value="12">12 Stunden</option></select>
     <label for="min-rise">Anstieg zählt ab (cm)</label>
     <input id="min-rise" type="number" min="1" step="any" value="20" inputmode="decimal">
+    <label for="clock">Zeitangaben</label>
+    <select id="clock"><option value="utc">UTC</option><option value="local">Ortszeit</option></select>
     <label for="zero">Wassertiefe beim niedrigsten Stand (cm)</label>
     <input id="zero" type="number" step="any" value="0" inputmode="decimal">
   </div>
-  <p class="hint">Mit 0 zählt der Pegel ab dem niedrigsten gemessenen Stand. Kennst du die Tiefe an diesem Punkt, trag sie ein: Der Nullpunkt bleibt dann fest, auch wenn später ein niedrigerer Stand dazukommt.</p>
+  <label class="check"><input type="checkbox" id="fixed"> Festen Pegelnullpunkt der Messstelle verwenden</label>
+  <p class="hint">Für Auswertungen über längere Zeit ist der feste Nullpunkt die bessere Wahl. Der niedrigste Stand kann sich mit neuen Daten verschieben.</p>
+  <p class="hint">Ohne festen Nullpunkt: Mit 0 zählt der Pegel ab dem niedrigsten gemessenen Stand. Kennst du die Tiefe an diesem Punkt, trag sie ein: Der Nullpunkt bleibt dann fest, auch wenn später ein niedrigerer Stand dazukommt.</p>
   <button id="zero-reset" type="button" hidden>Nullpunkt wieder automatisch</button>
 
   <h2>Tageswerte</h2>
@@ -93,6 +99,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 <section id="quality" role="tabpanel" aria-labelledby="tab-quality" hidden>
   <h2>Wie verlässlich sind die Daten im Zeitraum?</h2>
   <ul id="verdict"></ul>
+  <h3>Vergleich mit Referenzmessungen</h3>
+  <p id="reference-note"></p>
+  <div class="scroll"><table id="reference"></table></div>
   <h3>Luftdruck in hPa</h3>
   <div class="chart" id="chart-pressure"></div>
   <h3>Temperatur in °C</h3>
@@ -108,6 +117,24 @@ SPDX-License-Identifier: GPL-3.0-or-later
   <ul id="places"></ul>
 </section>
 </main>
+<section class="wrap" id="method">
+  <h2>Methode und Herkunft</h2>
+  <p>Der Wasserstand <i>W</i> folgt aus dem Druckunterschied zwischen Boje und Station (hydrostatische Grundgleichung, trockene Luft als ideales Gas):</p>
+  <p class="formula"><i>W</i> = <i>H</i> − <i>m</i> − (<i>p</i><sub>B</sub> − <i>p</i><sub>S</sub> − <i>o</i>) · <i>R</i> · <i>T</i> / (<i>p</i><sub>S</sub> · <i>g</i>)</p>
+  <p><i>H</i>: Höhe der Station über Pegelnull, <i>m</i>: Höhe des Bojensensors über dem Wasser, <i>o</i>: Druck-Offset aus der Kalibrierung, <i>T</i>: Mittel beider Temperaturen in K, <i>R</i> = 287,05 J/(kg K), <i>g</i> = 9,80665 m/s².</p>
+  <p id="method-smooth"></p>
+  <h3>Unsicherheit, typischer Beitrag</h3>
+  <div class="scroll"><table id="budget"></table></div>
+  <p>Kombiniert nach GUM mit <i>k</i> = 2, entspricht etwa 95 %. <b>Nicht enthalten:</b> Druckfehler durch Wind und Wellen, die den Mittelwert verschieben. Sie müssen durch Referenzmessungen bestimmt werden.</p>
+  <p>Zum Einordnen: Die WMO nennt für Pegelmessungen 3 mm oder 0,2 % des wirksamen Wasserstands (<a href="https://luk.staff.ugm.ac.id/WMO/1044_Vol_I_en_Fieldwork.pdf">WMO-Nr. 1044, Abschnitt 4.2.3</a>).</p>
+  <h3>Daten</h3>
+  <div class="scroll"><table id="source"></table></div>
+  <ul>
+    <li>Rohwerte werden nie verändert oder gelöscht. Unruhige Messungen werden nur gekennzeichnet.</li>
+    <li>Lücken bleiben Lücken, es wird nichts ergänzt.</li>
+  </ul>
+</section>
+<div id="off" aria-hidden="true"></div>
 <script>/*JS*/</script>
 </body>
 </html>

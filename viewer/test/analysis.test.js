@@ -3,9 +3,9 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { distanceKm, extent, findRises, indexAt, levels, quality, rates, smooth, travelTime } from '../src/analysis.js';
-import { mergeData, parseCsv, toCsv } from '../src/csv.js';
-import { DEMO_SITES, demoSite } from '../src/demo.js';
+import { compareReference, distanceKm, extent, findRises, indexAt, levels, quality, rates, smooth, travelTime, uncertainty } from '../src/analysis.js';
+import { mergeData, parseCsv, parseReference, toCsv } from '../src/csv.js';
+import { DEMO_SITES, demoReference, demoSite } from '../src/demo.js';
 
 const HOUR = 3600, DAY = 24 * HOUR;
 const start = Date.UTC(2026, 8, 1) / 1000;
@@ -108,6 +108,32 @@ test('missing rows count as missing, not only empty cells', () => {
   const cut = parseCsv(toCsv(data).split('\n').filter((_, i) => i < 20 || i % 2).join('\n'));
   const q = quality(cut, levels(cut), cut.t[0], cut.t.at(-1));
   assert.ok(Math.abs(q.station - 0.5) < 0.02);
+});
+
+test('the stated uncertainty covers the real error in about 95 % of the time', () => {
+  for (const s of sites) {
+    const { total } = uncertainty(s.data, s.level, s.smoothed, 3 * HOUR);
+    const e = Array.from(s.smoothed, (v, i) => Math.abs(v - s.data.truth[i]) / total[i]).filter((v) => !Number.isNaN(v));
+    const covered = e.filter((v) => v <= 1).length / e.length;
+    assert.ok(covered > 0.93, `${s.data.site.site_id}: ${covered}`);
+  }
+});
+
+test('without own values the data sheet drift is assumed', () => {
+  const s = sites[0], data = { ...s.data, site: { ...s.data.site, tempco_pa_per_k: undefined } };
+  const own = uncertainty(s.data, s.level, s.smoothed, 3 * HOUR), assumed = uncertainty(data, s.level, s.smoothed, 3 * HOUR);
+  assert.equal(assumed.used.tempco_pa_per_k, 0.5);
+  assert.ok(assumed.parts.temperature > 5 * own.parts.temperature);
+});
+
+test('reference comparison finds a known offset and scatter', () => {
+  const s = sites[0], { readings } = demoReference(s.data);
+  const c = compareReference(s.t, s.smoothed, 600, readings.map((r) => ({ ...r, cm: r.cm - 7 })));
+  assert.ok(c.n > 80 && Math.abs(c.bias - 7) < 3 && c.sd < 4, JSON.stringify([c.n, c.bias, c.sd]));
+  assert.equal(compareReference(s.t, s.smoothed, 600, [{ t: 0, cm: 1 }]).n, 0);
+  const file = parseReference('# site_id: x\ntime_utc,reference_cm\n2026-01-01T00:00:00Z,5\nbad,1');
+  assert.deepEqual([file.site_id, file.readings.length], ['x', 1]);
+  assert.equal(parseReference('time_utc,station_pa\n'), null);
 });
 
 test('helpers', () => {

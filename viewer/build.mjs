@@ -6,6 +6,7 @@ import { build } from 'esbuild';
 
 const js = await build({
   entryPoints: ['src/app.js'], bundle: true, write: false, format: 'iife', target: 'es2022',
+  define: { VERSION: JSON.stringify(JSON.parse(await readFile('package.json', 'utf8')).version) },
   charset: 'utf8', legalComments: 'inline',
 });
 // Leaflet's default icons are not used, so its images can be dropped.

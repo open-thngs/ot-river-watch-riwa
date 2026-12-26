@@ -8,21 +8,26 @@ const DAY = 86400;
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 /** Resolve a CSS variable to a colour that a canvas understands (light-dark included). */
-export function color(name) {
+export function color(name, host = document.body) {
   const probe = document.createElement('i');
   probe.style.color = `var(${name})`;
-  document.body.append(probe);
+  host.append(probe);
   const value = getComputedStyle(probe).color;
   probe.remove();
   return value || css(name);
 }
 
+/** All times are shown in UTC or in the time zone of the device. */
+export const clock = { utc: true };
 const two = (n) => String(n).padStart(2, '0');
-export const day = (t) => { const d = new Date(t * 1000); return `${d.getDate()}.${d.getMonth() + 1}.`; };
-export const dateTime = (t) => {
+const parts = (t) => {
   const d = new Date(t * 1000);
-  return `${two(d.getDate())}.${two(d.getMonth() + 1)}.${d.getFullYear()}, ${two(d.getHours())}:${two(d.getMinutes())}`;
+  return clock.utc ? [d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes()]
+    : [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes()];
 };
+export const zone = () => (clock.utc ? 'UTC' : 'Ortszeit');
+export const isoDay = (t) => { const [y, m, d] = parts(t); return `${y}-${two(m)}-${two(d)}`; };
+export const dateTime = (t) => { const [, , , h, min] = parts(t); return `${isoDay(t)} ${two(h)}:${two(min)}`; };
 export const number = (v, digits = 0) => (Number.isFinite(v)
   ? v.toLocaleString('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits }) : '–');
 
@@ -30,10 +35,10 @@ function timeLabels(u, splits, axis, space, step) {
   let last = '';
   return splits.map((t) => {
     if (t === null) return '';
-    const d = new Date(t * 1000);
-    if (step >= 28 * DAY) return `${two(d.getMonth() + 1)}.${d.getFullYear()}`;
-    if (step >= DAY) return day(t);
-    const label = day(t), text = `${d.getHours()}:${two(d.getMinutes())}`;
+    const [y, m, d, h, min] = parts(t);
+    if (step >= 28 * DAY) return `${y}-${two(m)}`;
+    const label = `${two(m)}-${two(d)}`, text = `${two(h)}:${two(min)}`;
+    if (step >= DAY) return label;
     const out = label === last ? text : `${text}\n${label}`;
     last = label;
     return out;
@@ -62,11 +67,13 @@ export function chart(root, series, data, options) {
   root.chart?.destroy();
   root.replaceChildren();
   const tip = Object.assign(document.createElement('div'), { className: 'tip', hidden: true });
-  const { unit, digits = 0, height = 260, lines = () => [], onRange } = options;
+  const { unit, digits = 0, height = 260, lines = () => [], onRange, zoom = 1 } = options; // zoom enlarges text and lines for figures
   const width = () => Math.max(root.clientWidth, 200);
 
   const u = new uPlot({
     width: width(), height,
+    tzDate: (t) => (clock.utc ? uPlot.tzDate(new Date(t * 1000), 'Etc/UTC') : new Date(t * 1000)),
+    bands: options.band ? [{ series: options.band, fill: color('--band', root) }] : [],
     legend: { show: false },
     cursor: { y: false, points: { size: 8 }, drag: { x: true, y: false, setScale: false } },
     scales: {
@@ -80,23 +87,24 @@ export function chart(root, series, data, options) {
       },
     },
     axes: [
-      { stroke: color('--soft'), grid: { show: false }, ticks: { stroke: color('--rule') }, values: timeLabels, space: 62, size: 44, font: '13px sans-serif' },
-      { stroke: color('--soft'), grid: { stroke: color('--grid'), width: 1 }, ticks: { show: false }, size: 48, space: 40, font: '13px sans-serif',
+      { stroke: color('--soft', root), grid: { show: false }, ticks: { stroke: color('--rule', root) }, values: timeLabels, space: 62 * zoom, size: 44 * zoom, gap: 5 * zoom, font: `${13 * zoom}px sans-serif` },
+      { stroke: color('--soft', root), grid: { stroke: color('--grid', root), width: zoom }, ticks: { show: false }, size: 48 * zoom, space: 40 * zoom, gap: 5 * zoom, font: `${13 * zoom}px sans-serif`,
         values: (_, v) => { const d = v.length > 1 && v[1] - v[0] < 1 ? 1 : 0; return v.map((n) => number(n, d)); } },
     ],
     series: [{}, ...series.map((s) => ({
-      label: s.label, stroke: color(s.color), width: s.width ?? 2, points: { show: false }, spanGaps: false,
+      label: s.label, stroke: color(s.color, root), width: (s.width ?? 2) * zoom, points: { show: false }, spanGaps: false,
+      ...(s.dots && { paths: () => null, points: { show: true, size: 7 * zoom, width: zoom, fill: color(s.color, root), stroke: color('--bg', root) } }),
     }))],
     hooks: {
       draw: [(u) => {
-        const { ctx, bbox } = u, px = devicePixelRatio;
+        const { ctx, bbox } = u, px = devicePixelRatio * zoom;
         ctx.save();
         ctx.font = `600 ${13 * px}px sans-serif`;
         for (const l of lines()) {
           const y = u.valToPos(l.cm, 'y', true);
-          ctx.strokeStyle = color('--mark'); ctx.lineWidth = 1.5 * px; ctx.setLineDash([6 * px, 5 * px]);
+          ctx.strokeStyle = color('--mark', root); ctx.lineWidth = 1.5 * px; ctx.setLineDash([6 * px, 5 * px]);
           ctx.beginPath(); ctx.moveTo(bbox.left, y); ctx.lineTo(bbox.left + bbox.width, y); ctx.stroke();
-          ctx.fillStyle = color('--mark'); ctx.textAlign = 'left'; ctx.fillText(l.name, bbox.left + 4 * px, y - 5 * px);
+          ctx.fillStyle = color('--mark', root); ctx.textAlign = 'left'; ctx.fillText(l.name, bbox.left + 4 * px, y - 5 * px);
         }
         ctx.restore();
       }],
@@ -104,13 +112,14 @@ export function chart(root, series, data, options) {
         if (u.touched && u.cursor.left < 0) return; // keep the values after the finger is lifted
         const i = u.cursor.idx;
         const rows = i === null || i === undefined || u.cursor.left < 0 ? []
-          : series.map((s, k) => [s, u.data[k + 1][i]]).filter(([, v]) => v !== null && v !== undefined);
+          : series.map((s, k) => [s, u.data[k + 1][i]]).filter(([s, v]) => !s.quiet && v !== null && v !== undefined);
         tip.hidden = !rows.length;
         if (!rows.length) return;
-        tip.replaceChildren(dateTime(u.data[0][i]), ...rows.flatMap(([s, v]) => {
+        tip.replaceChildren(`${dateTime(u.data[0][i])} ${zone()}`, ...rows.flatMap(([s, v]) => {
           const key = document.createElement('i'), value = document.createElement('b');
           key.style.setProperty('--c', `var(${s.color})`);
-          value.textContent = `${number(v, digits)} ${unit}`;
+          const margin = s.upper ? u.data[s.upper][i] - v : NaN;
+          value.textContent = `${number(v, digits)}${Number.isFinite(margin) ? ` ± ${number(margin, digits)}` : ''} ${unit}`;
           return [document.createElement('br'), key, value, ` ${s.label}`];
         }));
         const x = u.cursor.left + u.over.offsetLeft;

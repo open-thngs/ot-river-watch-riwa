@@ -6,7 +6,8 @@
 export const COLUMNS = [
   'station_pa', 'station_c', 'station_sd_pa', 'buoy_pa', 'buoy_c', 'buoy_sd_pa',
 ];
-const NUMERIC_HEADERS = new Set(['lat', 'lon', 'river_km', 'interval_s', 'datum_m']);
+const NUMERIC_HEADERS = new Set(['lat', 'lon', 'river_km', 'interval_s', 'datum_m',
+  'window_s', 'tempco_pa_per_k', 'calibration_c', 'offset_u_pa']);
 
 function number(text) {
   return text === undefined || text.trim() === '' ? NaN : Number(text);
@@ -71,6 +72,19 @@ function fromRows(site, calibrations, rows, skipped = 0) {
   return data;
 }
 
+/** Independent readings of the same site: time_utc,reference_cm. Null for other files. */
+export function parseReference(text) {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const head = lines.find((l) => !l.startsWith('#'))?.split(',').map((c) => c.trim()) ?? [];
+  const time = head.indexOf('time_utc'), value = head.indexOf('reference_cm');
+  if (time < 0 || value < 0) return null;
+  const site = lines.map((l) => /^#\s*site_id\s*:\s*(.*)$/.exec(l)?.[1]).find(Boolean) ?? '';
+  const readings = lines.filter((l) => !l.startsWith('#')).slice(1).map((l) => l.split(','))
+    .map((c) => ({ t: Date.parse(c[time]) / 1000, cm: number(c[value]) }))
+    .filter((r) => Number.isFinite(r.t) && Number.isFinite(r.cm)).sort((a, b) => a.t - b.t);
+  return { site_id: site, readings };
+}
+
 /** Combine two files of the same site. For equal times the second file wins. */
 export function mergeData(a, b) {
   const rows = [a, b].flatMap((d) =>
@@ -96,6 +110,6 @@ export function toCsv(data) {
   return lines.join('\n') + '\n';
 }
 
-function iso(seconds) {
+export function iso(seconds) {
   return new Date(seconds * 1000).toISOString().replace('.000Z', 'Z');
 }

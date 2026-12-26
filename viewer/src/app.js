@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import L from 'leaflet';
-import { distanceKm, extent, findRises, indexAt, levels, mean, quality, rates, smooth, travelTime } from './analysis.js';
-import { chart, color, dateTime, day, number, withGaps } from './chart.js';
-import { mergeData, parseCsv } from './csv.js';
-import { DEMO_SITES, demoSite } from './demo.js';
+import { compareReference, distanceKm, extent, findRises, indexAt, levels, mean, quality, rates, smooth, travelTime, uncertainty } from './analysis.js';
+import { chart, clock, color, dateTime, isoDay, number, withGaps, zone } from './chart.js';
+import { iso, mergeData, parseCsv, parseReference } from './csv.js';
+import { DEMO_SITES, demoReference, demoSite } from './demo.js';
+
+/* global VERSION */
 
 const HOUR = 3600, DAY = 24 * HOUR;
 const COLORS = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8'];
@@ -16,7 +18,7 @@ const el = (tag, props = {}, ...children) => {
   return node;
 };
 
-const state = { sites: [], current: null, tab: 'level', from: 0, to: 0, days: 30, window: 3, minRise: 20, hidden: new Set(), demo: true };
+const state = { sites: [], current: null, tab: 'level', from: 0, to: 0, days: 30, window: 3, minRise: 20, hidden: new Set(), demo: true, references: new Map(), files: new Map() };
 
 // ---- saved per site in this browser
 
@@ -36,8 +38,9 @@ function analyse(site) {
   site.smoothed = smooth(site.t, site.absolute, state.window * HOUR, site.interval);
   site.rate = rates(site.t, site.smoothed, site.interval);
   site.low = extent(site.smoothed);
+  site.uncertainty = uncertainty(data, site.absolute, site.smoothed, state.window * HOUR);
   const p = prefs(site);
-  site.zero = p.zero ?? (site.low.iMin < 0 ? 0 : site.low.min);
+  site.zero = p.fixed ? 0 : p.zero ?? (site.low.iMin < 0 ? 0 : site.low.min);
   site.raw = site.absolute.map((v) => v - site.zero);
   site.level = site.smoothed.map((v) => v - site.zero);
   site.last = site.level.length - 1;
@@ -64,16 +67,35 @@ function setSites(dataSets) {
 
 function loadDemo() {
   const start = Math.floor(Date.now() / 1000 / DAY) * DAY - 90 * DAY;
-  setSites(DEMO_SITES.map((def) => demoSite(def, { start })));
+  const sets = DEMO_SITES.map((def) => demoSite(def, { start }));
+  state.references = new Map([[sets[0].site.site_id, demoReference(sets[0]).readings]]);
+  setSites(sets);
+}
+
+async function sha256(buffer) {
+  try {
+    return [...new Uint8Array(await crypto.subtle.digest('SHA-256', buffer))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return 'nicht verfügbar'; // only offered on secure pages
+  }
 }
 
 async function openFiles(files) {
   const errors = [], found = new Map(state.demo ? [] : state.sites.map((s) => [s.id, s.data]));
   let added = 0;
+  const references = new Map(state.demo ? [] : state.references), sources = new Map(state.demo ? [] : state.files);
   for (const file of files) {
     try {
-      const data = parseCsv(await file.text());
-      const id = data.site.site_id;
+      const buffer = await file.arrayBuffer(), text = new TextDecoder().decode(buffer);
+      const reference = parseReference(text);
+      const data = reference ? null : parseCsv(text);
+      const id = reference ? reference.site_id : data.site.site_id;
+      if (reference && !reference.readings.length) throw new Error('Die Datei enthält keine Referenzwerte');
+      sources.set(id, [...(sources.get(id) ?? []).filter((s) => s.name !== file.name), { name: file.name, hash: await sha256(buffer) }]);
+      if (reference) {
+        references.set(id, reference.readings);
+        continue;
+      }
       found.set(id, found.has(id) ? mergeData(found.get(id), data) : data);
       added++;
       if (data.skipped) errors.push(`${file.name}: ${data.skipped} unlesbare Zeilen übersprungen`);
@@ -81,9 +103,13 @@ async function openFiles(files) {
       errors.push(`${file.name}: ${error.message}`);
     }
   }
+  for (const id of references.keys()) {
+    if (!found.has(id)) errors.push(`Referenzwerte für „${id}“: Dazu ist keine Messstelle geöffnet`);
+  }
+  if (found.size) Object.assign(state, { references, files: sources });
   $('message').hidden = !errors.length;
   $('message').textContent = errors.join('. ');
-  if (added) {
+  if (added || (found.size && !state.demo)) {
     state.demo = false;
     setSites([...found.values()]);
   }
@@ -121,10 +147,12 @@ const trend = (rate) => (Number.isNaN(rate) ? ['', 'Entwicklung unbekannt'] : ra
 function drawHeader() {
   const s = state.current, now = s.level[s.last], [icon, text] = trend(s.rate[s.last]);
   $('site').value = s.id;
+  const margin = s.uncertainty.total[s.last];
   $('now').textContent = number(now);
+  $('now-u').textContent = `${Number.isFinite(margin) ? `± ${number(Math.max(1, margin))} ` : ''}cm`;
   $('now-text').textContent = `${icon} ${text}`;
   const datum = s.data.site.datum_m;
-  $('now-time').textContent = dateTime(s.t[s.last]);
+  $('now-time').textContent = `${dateTime(s.t[s.last])} ${zone()}`;
   $('now-datum').textContent = Number.isFinite(datum) ? `${number(datum + s.smoothed[s.last] / 100, 2)} m über Meer` : '';
   $('drift').hidden = !s.drifting;
 
@@ -170,13 +198,33 @@ const duration = (seconds) => {
 
 // ---- level
 
-function drawLevel() {
-  const s = state.current, p = prefs(s), [a, b] = slice(s);
-  const lines = () => p.marks.map((m) => ({ cm: m.cm, name: m.name }));
-  const u = chart($('chart-level'), [
-    { label: 'Einzelwert', color: '--raw', width: 1 }, { label: 'geglättet', color: s === state.current ? '--s1' : s.color },
-  ], withGaps(s.t, [s.raw, s.level], s.interval, a, b), { unit: 'cm', digits: 0, height: innerWidth < 760 ? 280 : 360, lines, onRange: setRange, zeroBased: true });
+/** Reference readings on the time grid of the site, moved by the mean difference and to the shown zero. */
+function referenceColumn(s) {
+  const out = new Float64Array(s.t.length).fill(NaN);
+  const c = compareReference(s.t, s.smoothed, s.interval, state.references.get(s.id) ?? []);
+  for (const { t, cm } of c.pairs ?? []) out[indexAt(s.t, t + s.interval / 2)] = cm + c.bias - s.zero;
+  return out;
+}
+
+function levelChart(root, height, onRange, zoom) {
+  const s = state.current, p = prefs(s), [a, b] = slice(s), total = s.uncertainty.total;
+  const u = chart(root, [
+    { label: 'Einzelwert', color: '--raw', width: 1 },
+    { label: 'geglättet', color: '--s1', upper: 3 },
+    { label: 'oben', color: '--band', width: 0, quiet: true }, { label: 'unten', color: '--band', width: 0, quiet: true },
+    { label: 'Referenz', color: '--s2', dots: true },
+  ], withGaps(s.t, [s.raw, s.level, s.level.map((v, i) => v + total[i]), s.level.map((v, i) => v - total[i]), referenceColumn(s)], s.interval, a, b),
+  { unit: 'cm', height, zoom, band: [3, 4], lines: () => p.marks, onRange, zeroBased: true });
   u.setScale('x', { min: state.from, max: state.to });
+  return u;
+}
+
+function drawLevel() {
+  const s = state.current, p = prefs(s);
+  $('level-title').textContent = p.fixed ? 'Wasserstand über Pegelnull der Messstelle in cm'
+    : p.zero === null ? 'Wasserstand über dem niedrigsten Stand in cm' : 'Wasserstand über eigenem Nullpunkt in cm';
+  $('legend-ref').hidden = !state.references.has(s.id);
+  levelChart($('chart-level'), innerWidth < 760 ? 280 : 360, setRange);
 
   const [i, j] = slice(s, 0), e = extent(s.level, i, j), values = s.level.subarray(i, j).filter((v) => !Number.isNaN(v));
   const fastest = extent(s.rate, i, j);
@@ -200,18 +248,19 @@ function drawLevel() {
       el('button', { type: 'button', textContent: 'Löschen', onclick: () => { p.marks.splice(k, 1); save(); render(); } }));
   }));
   $('zero').value = p.depth;
+  $('zero').disabled = $('fixed').checked = Boolean(p.fixed);
   $('zero-reset').hidden = p.zero === null;
 
   const days = new Map();
   for (let n = i; n < j; n++) {
     if (Number.isNaN(s.level[n])) continue;
-    const key = new Date(s.t[n] * 1000).toDateString();
+    const key = isoDay(s.t[n]);
     if (!days.has(key)) days.set(key, { t: s.t[n], v: [] });
     days.get(key).v.push(s.level[n]);
   }
   const list = [...days.values()].reverse();
   fillTable($('days'), ['Tag', '>Niedrigster', '>Mittel', '>Höchster'], list.slice(0, 31).map((d) => [
-    day(d.t), `${number(Math.min(...d.v))} cm`, `${number(mean(d.v))} cm`, `${number(Math.max(...d.v))} cm`]), 'Keine Werte im Zeitraum.');
+    isoDay(d.t), `${number(Math.min(...d.v))} cm`, `${number(mean(d.v))} cm`, `${number(Math.max(...d.v))} cm`]), 'Keine Werte im Zeitraum.');
   if (list.length > 31) $('days').append(el('tfoot', {}, el('tr', {}, el('td', { colSpan: 4, className: 'empty', textContent: `Die letzten 31 von ${list.length} Tagen.` }))));
 }
 
@@ -289,6 +338,21 @@ function drawQuality() {
   items.forEach((li) => { li.dataset.icon = li.className ? '!' : '✓'; });
   $('verdict').replaceChildren(...items);
 
+  const readings = state.references.get(s.id) ?? [], c = compareReference(s.t, s.smoothed, s.interval, readings);
+  $('reference-note').textContent = !readings.length
+    ? 'Noch keine Referenz. Öffne dazu eine CSV mit den Spalten time_utc und reference_cm sowie der Zeile „# site_id: …“.'
+    : c.n < 3 ? `Nur ${c.n} von ${readings.length} Referenzwerten liegen in der Messreihe, nötig sind mindestens 3.`
+      : `${c.n} gemeinsame Zeitpunkte, ganze Messreihe. Differenz: RiWa minus Referenz.`;
+  $('reference').replaceChildren();
+  if (c.n >= 3) {
+    fillTable($('reference'), ['Kennzahl', '>Wert'], [
+      ['Mittlere Differenz zum Pegelnull der Messstelle', `${number(c.bias, 1)} cm`],
+      ['Standardabweichung der Differenzen', `${number(c.sd, 1)} cm`],
+      ['Bereich für 95 % der Differenzen', `${number(c.low, 1)} bis ${number(c.high, 1)} cm`],
+      ['RMSE', `${number(c.rmse, 1)} cm`],
+    ], '');
+  }
+
   const draw = (id, series, columns, options) => {
     const u = chart($(id), series, withGaps(s.t, columns, s.interval, a, b), { height: 210, onRange: setRange, ...options });
     u.setScale('x', { min: state.from, max: state.to });
@@ -357,14 +421,92 @@ function select(site) {
   scrollTo(0, 0);
 }
 
+// ---- method and export
+
+const SITE_LABELS = {
+  site_id: 'Kennung', water: 'Gewässer', lat: 'Breite', lon: 'Länge', river_km: 'Fluss-km', datum_m: 'Pegelnull über Meer (m)',
+  station_id: 'Gerät Station', buoy_id: 'Gerät Boje', firmware: 'Firmware', window_s: 'Messfenster (s)', interval_s: 'Intervall (s)',
+};
+
+function drawMethod() {
+  const s = state.current, { used, parts, sigma, total } = s.uncertainty, own = (k) => (Number.isFinite(s.data.site[k]) ? 'aus der Datei' : 'Annahme');
+  $('method-smooth').textContent = `Geglättet wird mit einem gleitenden Median über ${state.window} h, zentriert, bei mindestens einem Drittel der Werte. Die Änderung in cm/h bezieht sich auf 3 h.`;
+  fillTable($('budget'), ['Quelle', 'Angesetzt', '>cm (k = 1)'], [
+    ['Streuung der Einzelwerte', `${number(sigma, 1)} cm, gemittelt über ${state.window} h`, number(parts.random, 1)],
+    ['Druck-Offset', `${number(used.offset_u_pa, 2)} Pa (${own('offset_u_pa')})`, number(parts.offset, 1)],
+    ['Temperaturgang beider Sensoren', `${number(used.tempco_pa_per_k, 2)} Pa/K ab ${number(used.calibration_c)} °C (${own('tempco_pa_per_k')})`, number(parts.temperature, 1)],
+    ['Luftdichte: Feuchte und Temperatur', 'bis 1 % und 1 K (Annahme)', number(parts.density, 1)],
+    ['Gesamt, k = 2', 'Median der Messreihe', `± ${number(total.filter((v) => !Number.isNaN(v)).sort()[total.filter((v) => !Number.isNaN(v)).length >> 1], 1)}`],
+  ], '');
+  const { site, calibrations, t } = s.data;
+  fillTable($('source'), ['Angabe', 'Wert'], [
+    ['Zeitraum', `${dateTime(t[0])} bis ${dateTime(t.at(-1))} ${zone()}, ${number(t.length)} Zeilen`],
+    ...Object.entries(SITE_LABELS).filter(([k]) => site[k] !== undefined && site[k] !== '' && !Number.isNaN(site[k])).map(([k, label]) => [label, String(site[k])]),
+    ...calibrations.map((c) => [`Kalibrierung ab ${dateTime(c.from)}`, `o = ${number(c.offset_pa, 2)} Pa, H = ${number(c.station_height_m, 3)} m, m = ${number(c.buoy_mount_m, 3)} m`]),
+    ...(state.files.get(s.id) ?? []).map((f) => [f.name, el('code', { textContent: `SHA-256 ${f.hash}` })]),
+    ['Auswertung', `RiWa Pegelansicht ${VERSION}`],
+  ], '');
+}
+
+function download(name, blob) {
+  const link = el('a', { href: URL.createObjectURL(blob), download: name });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+const fileName = (end) => `${state.current.id}_${isoDay(state.from)}_${isoDay(state.to)}${end}`.replace(/[^\w.-]+/g, '-');
+
+function processedCsv() {
+  const s = state.current, { site, calibrations } = s.data, { used, total } = s.uncertainty, [i, j] = slice(s, 0);
+  const limit = quality(s.data, s.raw, state.from, state.to).limit, f = (v) => (Number.isNaN(v) ? '' : v.toFixed(2));
+  const lines = ['# riwa-processed 1', `# software: RiWa Pegelansicht ${VERSION}`,
+    ...(state.demo ? ['# WARNING: artificial sample data, not measured'] : []),
+    ...Object.entries(site).filter(([, v]) => v !== '' && !Number.isNaN(v)).map(([k, v]) => `# ${k}: ${v}`),
+    ...calibrations.map((c) => `# calibration: ${iso(c.from)},${c.offset_pa},${c.station_height_m},${c.buoy_mount_m}`),
+    ...(state.files.get(s.id) ?? []).map((x) => `# source: ${x.name} sha256=${x.hash}`),
+    ...Object.entries(used).map(([k, v]) => `# used_${k}: ${v}${Number.isFinite(site[k]) ? '' : ' (assumed)'}`),
+    `# smoothing: centred rolling median, ${state.window} h`, '# rate: difference over 3 h', '# uncertainty: expanded, k=2, without wind and waves',
+    `# lowest_level_cm: ${f(s.low.min)}`, `# unsettled_limit_pa: ${f(limit)}`,
+    '# levels in cm above level 0 of the site; flag: M missing, W unsettled (wind or waves)',
+    'time_utc,level_cm,level_smoothed_cm,uncertainty_cm,rate_cm_per_h,flag'];
+  for (let k = i; k < j; k++) {
+    lines.push([iso(s.t[k]), f(s.absolute[k]), f(s.smoothed[k]), f(total[k]), f(s.rate[k]),
+      Number.isNaN(s.absolute[k]) ? 'M' : s.data.buoy_sd_pa[k] > limit ? 'W' : ''].join(','));
+  }
+  return lines.join('\n') + '\n';
+}
+
+/** The visible period as a figure on white, with axis units and the settings used. */
+async function figure() {
+  const box = $('off'); // always light, see style.css
+  const plot = levelChart(box, 1120, null, 2).ctx.canvas;
+  await new Promise((done) => setTimeout(done, 50)); // uPlot draws after the current task
+  const scale = plot.width / 1200;
+  const out = Object.assign(document.createElement('canvas'), { width: plot.width, height: plot.height + 130 * scale });
+  const c = out.getContext('2d');
+  c.fillStyle = '#fff';
+  c.fillRect(0, 0, out.width, out.height);
+  c.scale(scale, scale);
+  c.drawImage(plot, 0, 56, 1200, 560);
+  const s = state.current, write = (text, x, y, font = '16px sans-serif') => { c.font = font; c.fillStyle = '#10222b'; c.fillText(text, x, y); };
+  write([s.name, s.data.site.water].filter(Boolean).join(', '), 16, 28, '600 20px sans-serif');
+  write($('level-title').textContent, 16, 50, '15px sans-serif');
+  write(`Zeit in ${zone()}. Linie: gleitender Median ${state.window} h, Fläche: Unsicherheit k = 2 ohne Wind und Wellen, grau: Einzelwerte${state.references.has(s.id) ? ', orange: Referenz, um die mittlere Differenz verschoben' : ''}.`, 16, 642, '14px sans-serif');
+  write(`${state.demo ? 'KÜNSTLICHE BEISPIELDATEN. ' : ''}RiWa Pegelansicht ${VERSION}`, 16, 666, '14px sans-serif');
+  box.chart.destroy();
+  box.chart = null;
+  box.replaceChildren();
+  return out;
+}
+
 // ---- page
 
 function render() {
   drawHeader();
   for (const b of document.querySelectorAll('[data-days]')) b.setAttribute('aria-pressed', String(Number(b.dataset.days) === state.days));
-  $('range').textContent = `${dateTime(state.from)} bis ${dateTime(state.to)}`;
+  $('range').textContent = `${dateTime(state.from)} bis ${dateTime(state.to)} ${zone()}`;
   $('period').hidden = state.tab === 'map';
   ({ level: drawLevel, compare: drawCompare, quality: drawQuality, map: drawMap })[state.tab]();
+  drawMethod();
 }
 
 function showTab(tab) {
@@ -393,6 +535,12 @@ document.querySelectorAll('[data-move]').forEach((b) => b.addEventListener('clic
 $('site').addEventListener('change', (e) => { state.current = state.sites.find((s) => s.id === e.target.value); setRange(state.from, state.to, state.days); });
 $('file').addEventListener('change', (e) => { openFiles([...e.target.files]); e.target.value = ''; });
 $('window').addEventListener('change', (e) => { state.window = Number(e.target.value); reanalyse(); });
+$('clock').addEventListener('change', (e) => { clock.utc = e.target.value === 'utc'; render(); });
+$('fixed').addEventListener('change', (e) => { prefs(state.current).fixed = e.target.checked; save(); reanalyse(); });
+$('save-csv').addEventListener('click', () => download(fileName('_auswertung.csv'), new Blob([processedCsv()], { type: 'text/csv' })));
+$('save-png').addEventListener('click', async () => (await figure()).toBlob((blob) => download(fileName('.png'), blob)));
+$('exports').hidden = window.self !== window.top; // downloads are blocked in embedded previews
+$('no-exports').hidden = window.self === window.top;
 $('min-rise').addEventListener('change', (e) => { if (e.target.valueAsNumber > 0) { state.minRise = e.target.valueAsNumber; render(); } });
 $('zero').addEventListener('change', (e) => {
   const depth = e.target.valueAsNumber, s = state.current;

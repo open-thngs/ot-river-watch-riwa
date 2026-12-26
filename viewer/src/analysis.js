@@ -181,3 +181,57 @@ export function distanceKm(a, b) {
     Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin((b.lon - a.lon) * rad / 2) ** 2;
   return 12742 * Math.asin(Math.sqrt(h));
 }
+
+// Used where a file does not state its own values.
+export const ASSUMED = {
+  tempco_pa_per_k: 0.5, // DPS368 data sheet
+  calibration_c: 20,
+  offset_u_pa: 1, // standard uncertainty of the pressure offset
+};
+const DENSITY_LIMIT = 0.01; // humidity is not measured: moist air is up to about 1 % lighter
+const TEMPERATURE_LIMIT = 1; // K, sensor temperature against the air column
+
+/**
+ * Expanded uncertainty (k = 2, about 95 %) of the smoothed level in cm, after the GUM:
+ * the contributions are independent, limits count as rectangular distributions.
+ * Wind and wave effects that shift the mean are NOT included.
+ */
+export function uncertainty(data, level, smoothed, window) {
+  const { site, calibrations } = data, n = level.length;
+  const used = Object.fromEntries(Object.entries(ASSUMED).map(([k, v]) => [k, Number.isFinite(site[k]) ? site[k] : v]));
+  const residuals = level.map((v, i) => Math.abs(v - smoothed[i])).filter((v) => !Number.isNaN(v)).sort();
+  const sigma = residuals.length ? 1.4826 * residuals[residuals.length >> 1] : NaN;
+  const random = 1.253 * sigma / Math.sqrt(Math.max(1, window / site.interval_s)); // median of a window
+  const total = new Float64Array(n).fill(NaN);
+  const parts = { offset: [], temperature: [], density: [] };
+  let c = 0;
+  for (let i = 0; i < n; i++) {
+    while (c + 1 < calibrations.length && calibrations[c + 1].from <= data.t[i]) c++;
+    const ts = data.station_c[i], tb = data.buoy_c[i], kelvin = (ts + tb) / 2 + 273.15;
+    const cm = R_AIR * kelvin / (data.station_pa[i] * G) * 100; // per Pa
+    if (Number.isNaN(cm)) continue;
+    const drop = Math.abs(data.buoy_pa[i] - data.station_pa[i] - (calibrations[c]?.offset_pa ?? 0)) * cm;
+    const u = {
+      offset: used.offset_u_pa * cm,
+      temperature: used.tempco_pa_per_k * cm * Math.hypot(ts - used.calibration_c, tb - used.calibration_c) / Math.sqrt(3),
+      density: drop * Math.hypot(DENSITY_LIMIT, TEMPERATURE_LIMIT / kelvin) / Math.sqrt(3),
+    };
+    for (const k in parts) parts[k].push(u[k]);
+    total[i] = 2 * Math.hypot(random, u.offset, u.temperature, u.density);
+  }
+  const middle = (a) => a.sort((x, y) => x - y)[a.length >> 1] ?? NaN;
+  return { total, sigma, used, parts: { random, ...Object.fromEntries(Object.entries(parts).map(([k, a]) => [k, middle(a)])) } };
+}
+
+/** Compare the smoothed level with independent readings. Differences are RiWa minus reference. */
+export function compareReference(t, level, interval, readings) {
+  const pairs = [];
+  for (const r of readings) {
+    const k = indexAt(t, r.t + interval / 2);
+    if (k >= 0 && Math.abs(t[k] - r.t) <= interval && !Number.isNaN(level[k])) pairs.push({ t: r.t, level: level[k], cm: r.cm });
+  }
+  const d = pairs.map((p) => p.level - p.cm);
+  if (d.length < 3) return { n: d.length };
+  const bias = mean(d), sd = Math.sqrt(d.reduce((s, v) => s + (v - bias) ** 2, 0) / (d.length - 1));
+  return { n: d.length, bias, sd, rmse: Math.sqrt(mean(d.map((v) => v * v))), low: bias - 1.96 * sd, high: bias + 1.96 * sd, pairs };
+}

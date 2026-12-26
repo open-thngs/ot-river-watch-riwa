@@ -56,6 +56,8 @@ export function demoSite(def, { start, days = 90, interval = 600, seed = 1 } = {
     site: {
       site_id: def.id, site_name: def.name, water: def.water, water_type: def.type,
       lat: def.lat, lon: def.lon, river_km: def.km, datum_m: def.datum, interval_s: interval,
+      station_id: 'demo-station', buoy_id: 'demo-boje', firmware: 'demo', window_s: 2,
+      tempco_pa_per_k: def.drift, calibration_c: 15, offset_u_pa: 0.1,
     },
     calibrations: [{ from: start, offset_pa: 3.1, station_height_m: def.height, buoy_mount_m: 0.1 }],
     skipped: 0,
@@ -96,4 +98,11 @@ export function demoSite(def, { start, days = 90, interval = 600, seed = 1 } = {
     data.buoy_sd_pa[i] = Math.abs(0.3 + 0.12 * gust * rnd());
   }
   return data;
+}
+
+/** Artificial manual readings: one a day, with 1 cm reading error. */
+export function demoReference(data, seed = 5) {
+  const rnd = random(seed), readings = [];
+  for (let i = 72; i < data.t.length; i += 144) readings.push({ t: data.t[i], cm: Math.round(data.truth[i] + gauss(rnd)) });
+  return { site_id: data.site.site_id, readings };
 }
