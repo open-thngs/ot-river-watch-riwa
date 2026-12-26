@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Mirko Häberlin
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Firmware
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - firmware/**
+      - .github/workflows/firmware.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1.1
+    defaults:
+      run:
+        shell: bash
+        working-directory: firmware
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Host tests
+        run: make -C test_host test
+
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          . "$IDF_PATH/export.sh"
+          idf.py build
+          idf.py merge-bin -o riwa-merged.bin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: riwa-firmware
+          path: firmware/build/riwa-merged.bin

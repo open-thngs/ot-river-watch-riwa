@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 Mirko Häberlin
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+menu "RiWa board"
+
+    comment "Defaults match pcb/ot-riwa.kicad_pcb (REV A)"
+
+    config RIWA_PIN_I2C_SDA
+        int "I2C SDA GPIO"
+        range 0 48
+        default 18
+
+    config RIWA_PIN_I2C_SCL
+        int "I2C SCL GPIO"
+        range 0 48
+        default 17
+
+    config RIWA_PIN_RTC_INT
+        int "RV-3028 INT GPIO"
+        range 0 48
+        default 38
+        help
+            GPIO38 cannot wake the ESP32-S3 from deep sleep (only GPIO0-21 can).
+
+    config RIWA_PIN_BUTTON
+        int "Button SW2 GPIO (active low)"
+        range 0 48
+        default 2
+
+    config RIWA_PIN_LED_RED
+        int "Red LED GPIO (active low)"
+        range 0 48
+        default 5
+
+    config RIWA_PIN_LED_GREEN
+        int "Green LED GPIO (active low)"
+        range 0 48
+        default 6
+
+    config RIWA_PIN_LED_BLUE
+        int "Blue LED GPIO (active low)"
+        range 0 48
+        default 7
+
+endmenu
