@@ -18,3 +18,11 @@ License: GPL-3.0-or-later
 Files: .gitignore .kibot/* *.yml *.yaml *.ini
 Copyright: 2022, nerdyscout <nerdyscout@posteo.de>
 License: CC0-1.0
+
+Files: img/*
+Copyright: 2023, Mirko Häberlin
+License: CC-BY-SA-4.0
+
+Files: commands.txt package.lock
+Copyright: 2023, Mirko Häberlin
+License: CC0-1.0
